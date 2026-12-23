@@ -1,0 +1,20 @@
+# личное и тяжёлое: записи, тексты, настройки, ключи, модели
+Записи/
+Выгрузки/
+data/
+models/
+bin/
+*.sqlite
+*.log
+*.mp3
+*.mp4
+*.flac
+*.wav
+config.json
+window.json
+keys.json
+.env
+
+.venv/
+__pycache__/
+.DS_Store
