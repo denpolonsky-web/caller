@@ -35,6 +35,9 @@ DEFAULTS: dict = {
     "login_asked": False,  # уже спрашивали про автозапуск
     "voices": "exact",  # exact | fast
     "asr_device": "auto",  # auto | cpu, только для Whisper на Windows
+    "files_dir": "",  # пусто: папка «На расшифровку» рядом с программой
+    "files_asr": "local:gigaam-v4",  # модель для файлов из этой папки, только локальная
+    "files_format": "docx",  # docx | txt
     "models": {
         "asr": "local:gigaam-v4",
         "clean": "off:",  # саммари по умолчанию выключено
@@ -124,6 +127,14 @@ def data_dir(cfg: dict | None = None) -> Path:
     return path
 
 
+def inbox_dir(cfg: dict | None = None) -> Path:
+    """Сюда кладут видео и звук, которые нужно расшифровать."""
+    cfg = cfg or load()
+    path = Path(cfg["files_dir"]).expanduser() if cfg["files_dir"] else PROJECT / "На расшифровку"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def validate(patch: dict) -> str | None:
     """Возвращает текст ошибки или None."""
     for key, value in patch.items():
@@ -145,6 +156,10 @@ def validate(patch: dict) -> str | None:
         return "Распознавание идёт на видеокарте или на процессоре"
     if patch.get("voices", "exact") not in ("exact", "fast"):
         return "Голоса можно разделять точно или быстро"
+    if not patch.get("files_asr", "local:").startswith("local:"):
+        return "Файлы из папки распознаёт только модель на этом компьютере"
+    if patch.get("files_format", "docx") not in ("docx", "txt"):
+        return "Текст можно сохранять в Word или простым файлом"
     if patch.get("recognize", "ask") not in ("auto", "ask", "manual"):
         return "Распознавать можно сразу, по вопросу или вручную"
     if "ollama_url" in patch and not patch["ollama_url"].startswith(("http://", "https://")):

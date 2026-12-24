@@ -6,17 +6,19 @@
 
 from __future__ import annotations
 
+import ctypes
 import sys
 import threading
 import time
 import traceback
+from pathlib import Path
 
 from . import analyze, asr, audio, edit, lab, ledger, llm, metrics, screen, store, tension, voices
 from .pace import Pace
-from .config import load, read_json, write_json
+from .config import IS_WIN, load, read_json, write_json
 from .turns import assemble
 
-STAGES = ("audio", "asr", "assemble", "clean", "analyze", "tension")
+STAGES = ("import", "audio", "asr", "assemble", "clean", "analyze", "tension")
 
 
 class Progress:
@@ -75,10 +77,10 @@ class Progress:
         self._write(state=state, stage="", progress=1, times=self.times, warnings=self.warnings)
 
 
-def listen(path, tracks, ctx, progress, words=None) -> tuple[list[dict], dict, dict, bool]:
+def listen(path, tracks, ctx, progress, words=None, ref="") -> tuple[list[dict], dict, dict, bool]:
     """Распознавание и разделение голосов в двух потоках.
 
-    Если words передан, распознавание пропускается."""
+    Если words передан, распознавание пропускается. ref: другая модель вместо выбранной в настройках."""
     cfg, meta, again = load(), store.meta(path), words is not None
     voice_track = "others" if "others" in tracks else "all" if "all" in tracks else None
     box: dict = {"segments": [], "error": ""}
@@ -106,7 +108,7 @@ def listen(path, tracks, ctx, progress, words=None) -> tuple[list[dict], dict, d
         thread = threading.Thread(target=split, daemon=True)
         thread.start()
     if not again:
-        words, note = asr.transcribe(tracks, cfg["models"]["asr"], ctx, progress)
+        words, note = asr.transcribe(tracks, ref or cfg["models"]["asr"], ctx, progress)
         progress.beside("asr", 1)
         progress.warn(note)
         write_json(path / "words.json", words)  # нужны для start=voices
@@ -160,6 +162,16 @@ def numbers(path, transcript: dict) -> dict:
     return out
 
 
+def fetch_sound(path, source: Path, progress) -> dict:
+    """Звук из файла папки «На расшифровку»."""
+    if IS_WIN:
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)  # пока считаем, компьютер не засыпает
+    if not source.exists():
+        raise RuntimeError("Файла уже нет в папке")
+    progress.stage("import")
+    return store.update_meta(path, duration=round(audio.import_file(source, path, progress), 1))
+
+
 def process(call_id: str, start: str = "audio") -> None:
     path = store.call_path(call_id)
     meta, cfg, ctx = store.meta(path), load(), llm.Context(call_id)
@@ -167,9 +179,15 @@ def process(call_id: str, start: str = "audio") -> None:
     words = read_json(path / "words.json") if start == "voices" else None
     if start == "voices" and not (words and transcript):
         start = "audio"
+    ref, origin = meta.get("asr") or cfg["models"]["asr"], meta.get("origin")
+    outside = bool(origin) and start == "audio" and not store.track(path, "all", ".flac").exists()  # звук ещё в исходном файле
     steps = {} if start == "text" and transcript else {"audio": "", "assemble": "", "voices": cfg["voices"]}
     if steps and not words:
-        steps["asr"] = f"{cfg['models']['asr']}|{cfg['asr_device']}"
+        steps["asr"] = f"{ref}|{cfg['asr_device']}"
+    if steps and origin:
+        steps |= {"audio": "file", "assemble": "file"}
+    if outside:
+        steps["import"] = ""
     steps |= {t: cfg["models"][t] for t in ("analyze", "tension", "clean") if not cfg["models"][t].startswith("off:")}
     progress = Progress(path, Pace(meta["duration"] or 0, steps) if steps and start != "sound" else None)
 
@@ -183,11 +201,13 @@ def process(call_id: str, start: str = "audio") -> None:
         return progress.finish("done" if transcript else "saved")
 
     if start in ("audio", "voices") or not transcript:
+        if outside:
+            meta = fetch_sound(path, Path(origin["path"]), progress)
         progress.stage("audio")
         tracks = audio.finalize(path, meta["duration"])
         meta = store.update_meta(path, duration=round(max(len(t) for t in tracks.values()) / audio.RATE, 1))
         progress.stage("voices" if words else "asr")
-        turns, prints, speakers, echo = listen(path, tracks, ctx, progress, words)
+        turns, prints, speakers, echo = listen(path, tracks, ctx, progress, words, ref)
         if not words:
             audio.polish(path, tracks, [(t["start"], t["end"]) for t in turns if t["speaker"] == "me"], echo)
             screen.add_sound(path)
@@ -195,7 +215,7 @@ def process(call_id: str, start: str = "audio") -> None:
         write_json(path / "voiceprints.json", prints)
         if "me" in prints:
             voices.learn(voices.ME, prints["me"])
-        transcript = {"asr": transcript["asr"] if words else cfg["models"]["asr"], "speakers": speakers, "turns": turns}
+        transcript = {"asr": transcript["asr"] if words else ref, "speakers": speakers, "turns": turns}
         (path / "analysis.json").unlink(missing_ok=True)  # старый анализ ссылается на старые реплики
         write_json(path / "transcript.json", transcript)
         store.index_call(path)

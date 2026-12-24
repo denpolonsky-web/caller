@@ -100,6 +100,8 @@ class Queue:
             if file.suffix in (".part", ".spare"):
                 file.unlink(missing_ok=True)
         transcript = read_json(path / "transcript.json")
+        if not transcript and store.meta(path).get("origin"):
+            return store.discard(path)
         if transcript:
             analysis = read_json(path / "analysis.json")
             if not analysis:
