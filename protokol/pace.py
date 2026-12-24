@@ -7,7 +7,7 @@ import time
 from .config import data_dir, read_json, write_json
 
 # секунд работы на секунду записи, пока компьютер себя не показал; дальше берём измеренное
-GUESS = {"audio": 0.003, "asr": 0.12, "voices": 0.03, "assemble": 0.015, "analyze": 0.15, "tension": 0.02, "clean": 0.1}
+GUESS = {"audio": 0.003, "asr": 0.06, "voices": 0.03, "assemble": 0.015, "analyze": 0.15, "tension": 0.02, "clean": 0.1}
 LEARN_FROM = 60  # на записях короче минуты больше времени уходит на запуск, чем на работу
 
 

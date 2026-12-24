@@ -68,7 +68,7 @@ class TestConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(config, "CONFIG_PATH", Path(folder) / "config.json"):
             config.save({"my_name": "Анна", "чужое": 1, "models": {"talk": "off:"}})
             now = config.load()
-        self.assertEqual((now["my_name"], now["models"]["talk"], now["models"]["asr"]), ("Анна", "off:", "local:large-v3"))
+        self.assertEqual((now["my_name"], now["models"]["talk"], now["models"]["asr"]), ("Анна", "off:", "local:gigaam-v4"))
         self.assertNotIn("чужое", now)
 
     def test_refuses_wrong_values(self):

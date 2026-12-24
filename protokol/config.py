@@ -18,7 +18,7 @@ IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform == "win32"
 
 # Ссылка на модель: "<где>:<имя>".
-#   local:large-v3            — распознавание на этом компьютере
+#   local:gigaam-v4           — распознавание на этом компьютере
 #   ollama:qwen3:8b           — языковая модель на этом компьютере
 #   openrouter:<модель>       — облако OpenRouter
 #   openrouter-chat:<модель>  — распознавание через чат-модель, которая слышит звук
@@ -34,9 +34,9 @@ DEFAULTS: dict = {
     "recognize": "ask",  # после записи: auto — распознать сразу, ask — спросить, manual — только по кнопке
     "login_asked": False,  # предлагали ли запускаться вместе с компьютером
     "voices": "exact",  # кто говорит: exact — точно, со второй проверкой; fast — быстро, за один проход
-    "asr_device": "auto",  # Windows: auto — видеокарта, если есть; cpu — процессор
+    "asr_device": "auto",  # только для Whisper на Windows: auto — видеокарта, если есть; cpu — процессор
     "models": {
-        "asr": "local:large-v3",
+        "asr": "local:gigaam-v4",
         "clean": "off:",  # саммари: по умолчанию пишется только текст по ролям
         "analyze": "off:",
         "tension": "off:",

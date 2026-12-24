@@ -10,7 +10,7 @@ jobs.Queue.add_call(id)          одна запись за раз, её мож�
 worker.process
       ├─ audio.finalize           дорожки 16 кГц: микрофон отдельно, собеседники отдельно
       ├─ worker.listen
-      │    ├─ asr.transcribe      слова со временем, видеокарта  ┐ одновременно
+      │    ├─ asr.transcribe      слова со временем, процессор   ┐ одновременно
       │    └─ voices.diarize_apart  кто говорит, процессор       ┘
       ├─ turns.assemble           слова и голоса → реплики, без эха из колонок
       ├─ audio.polish             MP3 для прослушивания
