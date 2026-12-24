@@ -1,4 +1,4 @@
-"""Скачивание больших файлов: продолжаем после обрыва и сверяем контрольную сумму."""
+"""Скачивание больших файлов с докачкой и проверкой sha256."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import httpx
 
 
 def download(url: str, target: Path, digest: str, tell=lambda part: None) -> None:
-    """tell получает долю скачанного и может прервать загрузку исключением: скачанное останется на диске."""
+    """tell получает долю скачанного. Исключение из tell прерывает загрузку, .part остаётся."""
     part = target.with_suffix(target.suffix + ".part")
     target.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(5):
@@ -18,7 +18,7 @@ def download(url: str, target: Path, digest: str, tell=lambda part: None) -> Non
         try:
             headers = {"Range": f"bytes={have}-"} if have else {}
             with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=60) as r:
-                if r.status_code != 416:  # 416: файл уже скачан целиком
+                if r.status_code != 416:  # 416: уже скачан целиком
                     r.raise_for_status()
                     if r.status_code != 206:
                         have = 0

@@ -1,4 +1,4 @@
-"""Очередь обработки: по одному звонку за раз, каждый в своём процессе."""
+"""Очередь обработки. Каждый звонок считается в отдельном процессе."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .config import IS_WIN, ROOT, data_dir, load, read_json, write_json
 
 
 def _kill(process: subprocess.Popen | None) -> None:
-    """Вместе с дочерними: голоса делит отдельный процесс, один он ещё долго занимал бы компьютер."""
+    """Завершает процесс вместе с дочерними."""
     if process is None or process.poll() is not None:
         return
     try:
@@ -38,29 +38,29 @@ class Queue:
         self._process: subprocess.Popen | None = None
         self._closing = False
         self.current: tuple[str, ...] | None = None
-        self.last: str = ""  # последний законченный звонок, для уведомления
-        self.ask: str = ""  # запись, про которую окно спрашивает: распознать?
-        self._dropped: tuple[str, ...] | None = None  # работу заменили более полной
-        self._stopped: tuple[str, ...] | None = None  # работу остановили кнопкой
-        self._unnamed: set[str] = set()  # чьи файлы пора назвать по-новому
-        self.before = self.after = lambda: None  # кого предупредить до и после работы
+        self.last: str = ""  # последний готовый звонок, для уведомления
+        self.ask: str = ""  # для какой записи окно спрашивает о распознавании
+        self._dropped: tuple[str, ...] | None = None  # заменено другим заданием
+        self._stopped: tuple[str, ...] | None = None  # остановлено пользователем
+        self._unnamed: set[str] = set()  # ждут переименования файлов
+        self.before = self.after = lambda: None
         threading.Thread(target=self._loop, daemon=True).start()
 
     def finished(self, call_id: str) -> None:
-        """Запись закончена: распознать сразу или пока только сохранить звук. Выбирают это в окне."""
+        """Запись закончена. Что делать дальше, зависит от настройки recognize."""
         mode = load()["recognize"]
         self.add_call(call_id, "audio" if mode == "auto" else "sound")
         self.ask = call_id if mode == "ask" else ""
 
     def add_call(self, call_id: str, start="audio") -> None:
-        """start: sound — только звук, audio — распознать, voices — заново разделить голоса, text — разобрать расшифровку."""
+        """start: sound (только звук), audio (распознать), voices (заново разделить голоса), text (саммари)."""
         path = store.call_path(call_id)
         with self._ready:
             waiting = [i for i in self._items if i[:2] == ("call", call_id)]
             now = self.current if (self.current or ())[:2] == ("call", call_id) else None
             if any(i[2] != "sound" or start == "sound" for i in [*waiting, *([now] if now else [])]):
                 raise ValueError("Этот звонок уже обрабатывается")
-            for item in waiting:  # попросили распознать, пока звук ещё ждал очереди: сделаем всё разом
+            for item in waiting:  # звук ещё в очереди, объединяем с распознаванием
                 self._items.remove(item)
             if now:
                 self._dropped = now
@@ -72,7 +72,7 @@ class Queue:
             self._ready.notify()
 
     def stop(self, call_id: str = "") -> int:
-        """Остановить распознавание или саммари: одной записи, а без id — всех. Сохранение звука не прерываем."""
+        """Останавливает обработку записи, без id останавливает все. Сохранение звука не прерывается."""
 
         def ours(item) -> bool:
             return bool(item) and item[0] == "call" and item[2] != "sound" and call_id in ("", item[1])
@@ -87,14 +87,14 @@ class Queue:
                 _kill(self._process)
         for item in waiting:
             self._settle(item[1])
-        for _ in range(50):  # очередь записывает, на чём остановились
+        for _ in range(50):  # ждём, пока _run сохранит статус
             if not now or self.current is not now:
                 break
             time.sleep(0.1)
         return len(waiting) + bool(now)
 
     def _settle(self, call_id: str) -> None:
-        """После остановки остаётся всё, что уже готово: текст по ролям или хотя бы звук, который можно слушать."""
+        """Статус после остановки: сохраняем то, что уже готово."""
         path = store.call_path(call_id)
         for file in store.files(path):
             if file.suffix in (".part", ".spare"):
@@ -122,15 +122,15 @@ class Queue:
             self._ready.notify()
 
     def resume(self) -> None:
-        """После перезапуска программы продолжить то, что не успели."""
+        """Возвращает в очередь незаконченное после перезапуска."""
         for path in reversed(store.all_paths()):
             status = store.status(path)
             if status.get("state") in ("queued", "running"):
-                listened = status.get("stage") in ("analyze", "tension", "clean")  # стенограмма уже готова
+                listened = status.get("stage") in ("analyze", "tension", "clean")  # текст уже есть
                 self.add_call(path.name, "text" if listened else status.get("start") or "audio")
 
     def add_waiting(self) -> int:
-        """Модель появилась — разобрать всё, что ждало её."""
+        """Ставит в очередь записи, которые ждали языковую модель."""
         found = [p for p in store.all_paths() if store.needs_ai(p)]
         for path in reversed(found):
             try:
@@ -140,7 +140,7 @@ class Queue:
         return len(found)
 
     def name(self, call_id: str) -> None:
-        """Название изменилось — файлы называются так же. Пока идёт обработка, их не трогаем: переименуем после неё."""
+        """Переименовывает файлы записи под новое название, во время обработки откладывает."""
         with self._ready:
             self._unnamed.add(call_id)
             if not self.current:
@@ -148,12 +148,12 @@ class Queue:
 
     def _rename(self) -> None:
         if self._unnamed:
-            screen.view.close()  # открытое видео Windows не даст переименовать
+            screen.view.close()  # Windows не даёт переименовать открытый файл
         for call_id in list(self._unnamed):
             try:
                 if store.rename(store.call_path(call_id)):
                     self._unnamed.discard(call_id)
-            except KeyError:  # запись удалили
+            except KeyError:  # запись уже удалена
                 self._unnamed.discard(call_id)
             except Exception as e:
                 print(f"Не переименовалось {call_id}: {e}", file=sys.stderr)
@@ -185,7 +185,7 @@ class Queue:
                     if self.current[0] == "call" and self.current[2:] != ("sound",) and not self._stopped:
                         self.last = self.current[1]
                     if self.current[0] == "call" and not self._closing:
-                        self._unnamed.add(self.current[1])  # распознали — теперь известна тема
+                        self._unnamed.add(self.current[1])  # могла появиться тема
                     self.current = self._dropped = self._stopped = None
                     if not self._closing:
                         self._rename()
@@ -208,17 +208,17 @@ class Queue:
         if self._stopped:
             self._settle(item[1])
             for name in {ref.partition(":")[2] for ref in load()["models"].values() if ref.startswith("ollama:")}:
-                threading.Thread(target=llm.ollama_unload, args=(name,), daemon=True).start()  # освобождаем видеопамять
+                threading.Thread(target=llm.ollama_unload, args=(name,), daemon=True).start()
             return
         if self._dropped:
             store.set_status(store.call_path(item[1]), state="queued", stage="", start="audio")
             return
-        if self._closing:  # закрыли программу посреди обработки: продолжим при следующем запуске
+        if self._closing:  # продолжим при следующем запуске
             if code and item[0] == "call":
                 store.set_status(store.call_path(item[1]), state="queued")
         elif code and item[0] == "call":
             path = store.call_path(item[1])
-            if store.status(path).get("state") == "running":  # процесс упал, не успев записать причину
+            if store.status(path).get("state") == "running":  # процесс упал и не записал ошибку
                 store.set_status(path, state="error", error=f"Обработка прервалась (код {code}). Подробности в worker.log")
         elif code:
             from . import lab
@@ -230,7 +230,7 @@ class Queue:
         self._closing = True
         if self._process and self._process.poll() is None:
             _kill(self._process)
-            for _ in range(20):  # дать очереди записать, на чём остановились
+            for _ in range(20):  # ждём, пока _run сохранит статус
                 if self.current is None:
                     break
                 time.sleep(0.1)

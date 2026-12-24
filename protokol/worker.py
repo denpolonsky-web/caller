@@ -1,8 +1,7 @@
-"""Обработка звонка в отдельном процессе: не тормозит панель и освобождает видеопамять по завершении.
+"""Обработка одного звонка, запускается отдельным процессом.
 
-    python -m protokol.worker call <id> [что делать: sound — только звук, audio — распознать,
-                                         voices — заново разделить голоса, text — разобрать смысл]
-    python -m protokol.worker lab <id задания>
+    python -m protokol.worker call <id> [sound | audio | voices | text]
+    python -m protokol.worker lab <id>
 """
 
 from __future__ import annotations
@@ -21,19 +20,17 @@ STAGES = ("audio", "asr", "assemble", "clean", "analyze", "tension")
 
 
 class Progress:
-    """Пишет статус не чаще двух раз в секунду, считает время шагов и сколько осталось.
-
-    pace — расчёт времени; без него (сохранение звука занимает секунды) остаток не показываем."""
+    """Статус обработки: шаг, доля, время шагов и остаток. Пишется не чаще двух раз в секунду."""
 
     def __init__(self, path, pace: Pace | None = None):
         self.path, self.times, self.warnings, self.pace = path, {}, [], pace
         self._stage, self._began, self._last = "", time.monotonic(), 0.0
-        self._lock = threading.Lock()  # распознавание и голоса сообщают о себе из разных потоков
+        self._lock = threading.Lock()  # stage и beside вызываются из разных потоков
         self._write(state="running", stage="", progress=0, error="", warnings=[], times={}, need_ai=False, began=time.time())
 
     def _write(self, **fields) -> None:
         with self._lock:
-            # остаток запоминаем вместе с моментом расчёта: между сообщениями окно отсчитывает его само
+            # left_at нужен окну, чтобы самому отсчитывать время между обновлениями
             store.set_status(self.path, **fields, left=self.pace and round(self.pace.left(), 1), left_at=time.time())
 
     def stage(self, name: str) -> None:
@@ -57,7 +54,7 @@ class Progress:
             self._write(progress=round(min(1.0, value), 3))
 
     def beside(self, name: str, value: float) -> None:
-        """Работа, которая идёт одновременно с текущим шагом: 0 — началась, 1 — закончилась."""
+        """Прогресс параллельного шага: 0 начало, 1 конец."""
         if self.pace:
             self.pace.begin(name) if not value else self.pace.end(name) if value >= 1 else self.pace.move(name, value)
             self._write()
@@ -79,13 +76,12 @@ class Progress:
 
 
 def listen(path, tracks, ctx, progress, words=None) -> tuple[list[dict], dict, dict, bool]:
-    """Распознавание (видеокарта) и разделение голосов (процессор) идут одновременно.
+    """Распознавание и разделение голосов в двух потоках.
 
-    words — слова уже распознаны, осталось разделить голоса."""
+    Если words передан, распознавание пропускается."""
     cfg, meta, again = load(), store.meta(path), words is not None
     voice_track = "others" if "others" in tracks else "all" if "all" in tracks else None
     box: dict = {"segments": [], "error": ""}
-    # один собеседник на отдельной дорожке — разделять нечего
     alone = voice_track == "others" and meta["others_count"] == 1
 
     def told(part: float) -> None:
@@ -101,7 +97,7 @@ def listen(path, tracks, ctx, progress, words=None) -> tuple[list[dict], dict, d
                 )
                 told(1)
             else:
-                box["error"] = "Модели голосов не скачаны — собеседники не разделены. Запустите установку ещё раз."
+                box["error"] = "Модели голосов не скачаны, собеседники не разделены. Запустите установку ещё раз."
         except Exception as e:
             box["error"] = f"Не удалось разделить собеседников: {e}"
 
@@ -111,9 +107,9 @@ def listen(path, tracks, ctx, progress, words=None) -> tuple[list[dict], dict, d
         thread.start()
     if not again:
         words, note = asr.transcribe(tracks, cfg["models"]["asr"], ctx, progress)
-        progress.beside("asr", 1)  # дальше ждём только голоса
+        progress.beside("asr", 1)
         progress.warn(note)
-        write_json(path / "words.json", words)  # по ним голоса можно разделить заново, не распознавая речь
+        write_json(path / "words.json", words)  # нужны для start=voices
     if thread:
         thread.join()
         progress.warn(box["error"])
@@ -148,7 +144,7 @@ def name_speakers(keys: list[str], prints: dict, my_name: str, library=None) -> 
         n += 1
         name, score = found.get(key, ("", 0))
         name = my_name if name == voices.ME else name
-        # на отдельной дорожке собеседников себя быть не может
+        # свой голос уже на дорожке микрофона
         if name == my_name and "me" in keys:
             name, score = "", 0
         sure = score >= voices.SURE
@@ -157,7 +153,7 @@ def name_speakers(keys: list[str], prints: dict, my_name: str, library=None) -> 
 
 
 def numbers(path, transcript: dict) -> dict:
-    """Цифры и напряжённость по голосу. Языковая модель для них не нужна."""
+    """Статистика и напряжённость без языковой модели."""
     turns, duration = transcript["turns"], store.meta(path)["duration"]
     out = {"metrics": metrics.compute(turns, duration)}
     out["tension"] = tension.compute(turns, duration, out["metrics"]["interruptions"], None, load()["tension_weights"])
@@ -177,7 +173,7 @@ def process(call_id: str, start: str = "audio") -> None:
     steps |= {t: cfg["models"][t] for t in ("analyze", "tension", "clean") if not cfg["models"][t].startswith("off:")}
     progress = Progress(path, Pace(meta["duration"] or 0, steps) if steps and start != "sound" else None)
 
-    if start == "sound":  # распознавать пока не просили: приводим в порядок звук, чтобы запись можно было слушать
+    if start == "sound":  # только подготовить звук для прослушивания
         progress.stage("audio")
         tracks = audio.finalize(path, meta["duration"])
         mine, strip = audio.outline(tracks)
@@ -192,7 +188,7 @@ def process(call_id: str, start: str = "audio") -> None:
         meta = store.update_meta(path, duration=round(max(len(t) for t in tracks.values()) / audio.RATE, 1))
         progress.stage("voices" if words else "asr")
         turns, prints, speakers, echo = listen(path, tracks, ctx, progress, words)
-        if not words:  # звук уже приведён в порядок
+        if not words:
             audio.polish(path, tracks, [(t["start"], t["end"]) for t in turns if t["speaker"] == "me"], echo)
             screen.add_sound(path)
         metrics.acoustics(turns, tracks)
@@ -200,7 +196,7 @@ def process(call_id: str, start: str = "audio") -> None:
         if "me" in prints:
             voices.learn(voices.ME, prints["me"])
         transcript = {"asr": transcript["asr"] if words else cfg["models"]["asr"], "speakers": speakers, "turns": turns}
-        (path / "analysis.json").unlink(missing_ok=True)  # прежний разбор ссылался на прежние реплики
+        (path / "analysis.json").unlink(missing_ok=True)  # старый анализ ссылается на старые реплики
         write_json(path / "transcript.json", transcript)
         store.index_call(path)
         del tracks
@@ -209,10 +205,10 @@ def process(call_id: str, start: str = "audio") -> None:
     names = {k: v["name"] for k, v in transcript["speakers"].items()}
     analysis = numbers(path, transcript)
     cuts = analysis["metrics"]["interruptions"]
-    # при повторном анализе прежний разбор остаётся, пока не готов новый
+    # старое саммари остаётся, пока не готово новое
     if start == "text" and (old := (read_json(path / "analysis.json", {}) or {}).get("structure")):
         analysis["structure"] = old
-    write_json(path / "analysis.json", analysis)  # текст и цифры видны сразу, не дожидаясь языковой модели
+    write_json(path / "analysis.json", analysis)  # окно покажет текст, не дожидаясь саммари
     if not turns:
         progress.warn("В записи не нашлось речи.")
         return progress.finish()
@@ -220,7 +216,7 @@ def process(call_id: str, start: str = "audio") -> None:
     offline = False
 
     def step(task, title, run):
-        """Сбой одного шага не должен отменять остальные."""
+        """Ошибка шага попадает в предупреждения и не прерывает остальные."""
         nonlocal offline
         ref = cfg["models"][task]
         if ref.startswith("off:") or (offline and ref.startswith("ollama:")):
@@ -228,7 +224,7 @@ def process(call_id: str, start: str = "audio") -> None:
         progress.stage(task)
         try:
             return run(ref)
-        except llm.Offline:  # не ошибка: окно предложит включить модель и разберёт звонок потом
+        except llm.Offline:  # Ollama не запущена, окно предложит включить
             offline = True
             progress.need_ai()
             return None
@@ -249,7 +245,7 @@ def process(call_id: str, start: str = "audio") -> None:
     cleaned = step("clean", "Причёсанный текст не готов",
                    lambda ref: analyze.clean(turns, names, ref, ctx, progress))  # fmt: skip
     if cleaned:
-        # перечитываем: пока шла обработка, вы могли переименовать собеседника или поправить текст
+        # текст могли поправить во время обработки
         fresh = read_json(path / "transcript.json")
         before = {t["id"]: t["text"] for t in turns}
         for t in fresh["turns"]:
@@ -262,10 +258,10 @@ def process(call_id: str, start: str = "audio") -> None:
     analysis["models"] = dict(cfg["models"])
     write_json(path / "analysis.json", analysis)
     for key, speaker in read_json(path / "transcript.json")["speakers"].items():
-        if key in names and speaker["name"] != names[key]:  # переименовали во время обработки
+        if key in names and speaker["name"] != names[key]:  # имя поменяли во время обработки
             edit.rename_structure(path, names[key], speaker["name"])
     if cfg["models"]["analyze"].startswith("off:") and "structure" not in analysis:
-        progress.need_ai()  # включат саммари позже — окно предложит дописать и эту запись
+        progress.need_ai()  # окно предложит дописать саммари, если его включат
     progress.finish()
 
 

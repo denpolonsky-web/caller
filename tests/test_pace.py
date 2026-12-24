@@ -1,4 +1,4 @@
-"""Оставшееся время: часы в проверках свои, поэтому ждать не нужно."""
+"""Тесты pace с подставными часами."""
 
 import sys
 import unittest
@@ -28,16 +28,16 @@ class TestPace(unittest.TestCase):
             again = pace.Pace(1000, {"voices": "fast"}, clock=lambda: self.now)
         self.assertAlmostEqual(again.left(), 20)
 
-    def test_slow_start_does_not_scare(self):
+    def test_slow_start(self):
         self.pace.begin("asr")
         self.now = 50
         self.pace.move("asr", 0.01)
         self.assertLess(self.pace.left(), 70)
 
-    def test_trusts_what_it_sees_and_learns(self):
+    def test_updates_speed(self):
         self.pace.begin("asr")
         self.now = 50
-        self.pace.move("asr", 0.25)  # вдвое медленнее обычного
+        self.pace.move("asr", 0.25)
         self.assertAlmostEqual(self.pace.left(), 160)
         self.now = 200
         self.pace.end("asr")

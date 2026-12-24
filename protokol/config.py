@@ -1,4 +1,4 @@
-"""Настройки. Хранятся в system/config.json; ключей здесь нет (см. keys.py)."""
+"""Настройки программы (system/config.json). Ключи хранятся отдельно, см. keys.py."""
 
 from __future__ import annotations
 
@@ -10,45 +10,45 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent  # папка system: программа, модели, настройки, служебные данные
-PROJECT = ROOT.parent  # папка Caller, которую видит человек: записи, выгрузки, документы
+ROOT = Path(__file__).resolve().parent.parent  # папка system
+PROJECT = ROOT.parent  # папка Caller с записями и выгрузками
 CONFIG_PATH = Path(os.environ.get("PROTOKOL_CONFIG", ROOT / "config.json"))
 MODELS_DIR = ROOT / "models"
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform == "win32"
 
-# Ссылка на модель: "<где>:<имя>".
-#   local:gigaam-v4           — распознавание на этом компьютере
-#   ollama:qwen3:8b           — языковая модель на этом компьютере
-#   openrouter:<модель>       — облако OpenRouter
-#   openrouter-chat:<модель>  — распознавание через чат-модель, которая слышит звук
-#   off:                      — шаг выключен
+# Модель задаётся строкой "<где>:<имя>":
+#   local:gigaam-v4           локальное распознавание
+#   ollama:qwen3:8b           локальная языковая модель
+#   openrouter:<модель>       OpenRouter
+#   openrouter-chat:<модель>  распознавание чат-моделью с аудиовходом
+#   off:                      шаг выключен
 DEFAULTS: dict = {
     "port": 8765,
     "my_name": "Я",
-    "data_dir": "",  # пусто = «Записи» в папке проекта
+    "data_dir": "",  # пусто: папка «Записи» рядом с программой
     "language": "ru",
     "glossary": [],
-    "mic_device": "",  # пусто = микрофон по умолчанию
-    "system_device": "",  # только Mac: имя виртуального устройства вместо встроенного захвата
-    "recognize": "ask",  # после записи: auto — распознать сразу, ask — спросить, manual — только по кнопке
-    "login_asked": False,  # предлагали ли запускаться вместе с компьютером
-    "voices": "exact",  # кто говорит: exact — точно, со второй проверкой; fast — быстро, за один проход
-    "asr_device": "auto",  # только для Whisper на Windows: auto — видеокарта, если есть; cpu — процессор
+    "mic_device": "",  # пусто: микрофон по умолчанию
+    "system_device": "",  # Mac: виртуальное устройство вместо встроенного захвата
+    "recognize": "ask",  # auto | ask | manual
+    "login_asked": False,  # уже спрашивали про автозапуск
+    "voices": "exact",  # exact | fast
+    "asr_device": "auto",  # auto | cpu, только для Whisper на Windows
     "models": {
         "asr": "local:gigaam-v4",
-        "clean": "off:",  # саммари: по умолчанию пишется только текст по ролям
+        "clean": "off:",  # саммари по умолчанию выключено
         "analyze": "off:",
         "tension": "off:",
-        "talk": "ollama:qwen3:8b",  # ответы на вопросы по всем записям
+        "talk": "ollama:qwen3:8b",  # ответы в «Поиске»
     },
-    "prompts": {},  # только изменённые; стандартные лежат в prompts.py
+    "prompts": {},  # только изменённые, стандартные в prompts.py
     "ollama_url": "http://127.0.0.1:11434",
     "ollama_ctx": 12288,
     "openrouter": {
-        "deny_training": True,  # только провайдеры, которые не собирают данные
-        "zdr": False,  # только провайдеры без хранения запросов
-        "monthly_limit_usd": 0,  # 0 = без лимита
+        "deny_training": True,
+        "zdr": False,  # zero data retention
+        "monthly_limit_usd": 0,  # 0: без лимита
     },
     "tension_weights": {"voice": 0.30, "interaction": 0.25, "text": 0.45},
 }
@@ -62,14 +62,14 @@ def read_json(path: Path, default=None):
             return json.loads(Path(path).read_text(encoding="utf-8"))
         except FileNotFoundError:
             return default
-        except PermissionError:  # Windows: файл в этот миг заменяет другой процесс
+        except PermissionError:  # Windows: файл занят другим процессом
             if attempt == 19:
                 raise
             time.sleep(0.05)
 
 
 def write_json(path: Path, data) -> None:
-    """Атомарная запись: при сбое остаётся либо старый файл, либо новый целиком."""
+    """Атомарная запись через временный файл."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -78,7 +78,7 @@ def write_json(path: Path, data) -> None:
         try:
             os.replace(tmp, path)
             return
-        except PermissionError:  # Windows: файл в этот миг читает другой процесс
+        except PermissionError:  # Windows: файл занят другим процессом
             if attempt == 19:
                 raise
             time.sleep(0.05)
@@ -101,7 +101,7 @@ def load() -> dict:
 
 
 def save(patch: dict) -> dict:
-    """Применить частичные изменения и вернуть настройки целиком."""
+    """Обновляет часть настроек, возвращает все."""
     with _lock:
         cfg = _merge(load(), patch)
         write_json(CONFIG_PATH, cfg)
@@ -109,7 +109,7 @@ def save(patch: dict) -> dict:
 
 
 def records_dir(cfg: dict | None = None) -> Path:
-    """Исходники записей: внутри папки по дням."""
+    """Папка с записями, внутри папки по дням."""
     cfg = cfg or load()
     path = Path(cfg["data_dir"]).expanduser() if cfg["data_dir"] else PROJECT / "Записи"
     path.mkdir(parents=True, exist_ok=True)
@@ -117,7 +117,7 @@ def records_dir(cfg: dict | None = None) -> Path:
 
 
 def data_dir(cfg: dict | None = None) -> Path:
-    """Служебное: тексты, разборы, поиск, расходы. Если для записей выбрана своя папка, лежит вместе с ними."""
+    """Тексты, анализ, индекс поиска, расходы. При своей папке записей лежит в ней."""
     cfg = cfg or load()
     path = records_dir(cfg) / "_data" if cfg["data_dir"] else ROOT / "data"
     path.mkdir(parents=True, exist_ok=True)
@@ -125,7 +125,7 @@ def data_dir(cfg: dict | None = None) -> Path:
 
 
 def validate(patch: dict) -> str | None:
-    """Проверка присланных из меню настроек. Возвращает текст ошибки или None."""
+    """Возвращает текст ошибки или None."""
     for key, value in patch.items():
         if key not in DEFAULTS:
             return f"Неизвестная настройка: {key}"
