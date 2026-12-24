@@ -7,12 +7,39 @@ import time
 from .config import data_dir, read_json, write_json
 
 # секунд обработки на секунду записи, пока нет своих замеров
-GUESS = {"audio": 0.003, "asr": 0.06, "voices": 0.03, "assemble": 0.015, "analyze": 0.15, "tension": 0.02, "clean": 0.1}
+GUESS = {"import": 0.003, "audio": 0.003, "asr": 0.06, "voices": 0.03, "assemble": 0.015, "analyze": 0.15, "tension": 0.02, "clean": 0.1}
+# у файлов со стороны одна дорожка, готовить её быстрее, чем запись с микрофоном: считаем их отдельно
+FILE = {"audio": 0.0005, "assemble": 0.007}
+ASR = {"local:gigaam-v4": 0.04, "local:large-v3": 0.07, "local:large-v3-turbo": 0.03}  # то же для моделей речи
+NO_CARD = 10  # во столько раз Whisper медленнее без видеокарты
 LEARN_FROM = 60  # на коротких записях почти всё время занимает запуск
+START = 6.0  # с, запуск обработки и загрузка модели
 
 
 def _file():
     return data_dir() / "speed.json"
+
+
+def usual(speed: dict, step: str, model: str) -> float:
+    """Секунд работы шага на секунду записи: по прошлым запускам, а пока их нет, прикидка."""
+    if (known := speed.get(f"{step}|{model}")) is not None:
+        return known
+    if model == "file" and step in FILE:
+        return FILE[step]
+    ref, _, device = model.partition("|")
+    if step != "asr" or ref not in ASR:
+        return GUESS.get(step, 0.05)
+    from .asr import GIGA, IS_MAC, video_free
+
+    slow = ref != f"local:{GIGA}" and not IS_MAC and (device == "cpu" or video_free() is None)
+    return ASR[ref] * (NO_CARD if slow else 1)
+
+
+def forecast(ref: str, device: str, voices: str) -> tuple[float, float]:
+    """Сколько займёт файл из папки: (секунд на запуск, секунд на каждую секунду файла)."""
+    speed = read_json(_file(), {}) or {}
+    side = max(usual(speed, "asr", f"{ref}|{device}"), usual(speed, "voices", voices))  # речь и голоса считаются одновременно
+    return START, round(side + usual(speed, "import", "") + sum(usual(speed, step, "file") for step in FILE), 5)
 
 
 class Pace:
@@ -29,7 +56,7 @@ class Pace:
         return f"{step}|{self.steps.get(step, '')}"
 
     def usual(self, step: str) -> float:
-        return self.speed.get(self._key(step), GUESS.get(step, 0.05)) * self.length
+        return usual(self.speed, step, self.steps.get(step, "")) * self.length
 
     def begin(self, step: str) -> None:
         if step in self.waiting:

@@ -46,6 +46,17 @@ class TestPace(unittest.TestCase):
         self.now = 500
         self.assertEqual(self.pace.left(), 0)
 
+    def test_forecast_for_files(self):
+        speed = {"asr|m|auto": 0.05, "voices|exact": 0.02, "import|": 0.001, "audio|file": 0.002, "assemble|file": 0.003}
+        with mock.patch.object(pace, "read_json", return_value=speed):
+            start, rate = pace.forecast("m", "auto", "exact")
+        self.assertEqual(start, pace.START)
+        self.assertAlmostEqual(rate, 0.056)  # голоса идут вместе с речью и ждать не заставляют
+
+    def test_files_have_their_own_speed(self):
+        self.assertEqual(pace.usual({"audio|": 1.0}, "audio", "file"), pace.FILE["audio"])
+        self.assertEqual(pace.usual({"audio|file": 0.5}, "audio", "file"), 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
